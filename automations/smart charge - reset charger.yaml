@@ -13,6 +13,8 @@ triggers:
       seconds: 0
 conditions: []
 actions:
+  - action: ocpp.clear_profile
+    data: {}
   - action: input_number.set_value
     metadata: {}
     data:
