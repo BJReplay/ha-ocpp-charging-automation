@@ -10,9 +10,12 @@
 #
 # History:
 # 2025-12-28 Inspiration from flashg1's Solar Charger Blueprint 2025-02-01.
+# 2026-12-29 Fixed Divide by zero error when voltage sensor reads zero.
 ###############################################################################
 blueprint:
   name: Smart Charge OCPP Solar Charger Automation
+  homeassistant:
+    min_version: 2024.6.0
   description: >
     Use OCPP to charge EV from surplus solar, use local battery for fast charging
     and use off peak tariff for fast charging.
@@ -56,7 +59,7 @@ blueprint:
     Helpers can be created on form or at Settings > Devices & Services > Helpers > Create helper.
 
 
-    **Version**: v0.95
+    **Version**: v0.98
 
   domain: automation
 
@@ -80,8 +83,9 @@ blueprint:
           default: input_number.smart_charge_set_amps
           selector:
             entity:
-              domain:
-                - input_number
+              filter:
+                domain:
+                  - input_number
 
         charger_serial:
           name: Charger Serial
@@ -95,8 +99,9 @@ blueprint:
           default: input_text.charger_serial
           selector:
             entity:
-              domain:
-                - input_text
+              filter:
+                domain:
+                  - input_text
 
         charge_mode_select:
           name: Charge Mode Select
@@ -111,8 +116,9 @@ blueprint:
           default: input_select.charge_mode
           selector:
             entity:
-              domain:
-                - input_select
+              filter:
+                domain:
+                  - input_select
 
     mandatory:
       name: Mandatory Inputs
@@ -128,8 +134,9 @@ blueprint:
           default: sensor.site_power
           selector:
             entity:
-              domain:
-                - sensor
+              filter:
+                domain:
+                  - sensor
 
         throttled_power_sensor:
           name: Throttled Site Power Sensor
@@ -143,8 +150,9 @@ blueprint:
           default: sensor.throttled_site_power
           selector:
             entity:
-              domain:
-                - sensor
+              filter:
+                domain:
+                  - sensor
 
         charging_amps_sensor:
           name: Charging Amps Sensor
@@ -157,8 +165,9 @@ blueprint:
           default: sensor.charging_amps
           selector:
             entity:
-              domain:
-                - sensor
+              filter:
+                domain:
+                  - sensor
 
     optional:
       name: Optional Inputs
@@ -173,8 +182,9 @@ blueprint:
           default: sensor.solar_power
           selector:
             entity:
-              domain:
-                - sensor
+              filter:
+                domain:
+                  - sensor
 
         battery_sensor:
           name: Battery Power Sensor
@@ -187,8 +197,9 @@ blueprint:
           default: sensor.battery_power
           selector:
             entity:
-              domain:
-                - sensor
+              filter:
+                domain:
+                  - sensor
 
         voltage_sensor:
           name: Charger Line to Neutral voltage
@@ -201,9 +212,10 @@ blueprint:
           default: sensor.voltage_source
           selector:
             entity:
-              domain:
-                - sensor
-                - input_number
+              filter:
+                domain:
+                  - sensor
+                  - input_number
 
         phases_input:
           name: Number of Phases
@@ -333,8 +345,9 @@ blueprint:
           default: input_number.battery_boost_reserve
           selector:
             entity:
-              domain:
-                - input_number
+              filter:
+                domain:
+                  - input_number
 
         battery_threshold_sensor:
           name: Battery Boost Start Threshold
@@ -348,8 +361,9 @@ blueprint:
           default: input_number.battery_boost_start_threshold
           selector:
             entity:
-              domain:
-                - input_number
+              filter:
+                domain:
+                  - input_number
 
         battery_soc_sensor:
           name: Home Battery State of Charge (SoC) Sensor
@@ -360,8 +374,9 @@ blueprint:
           default: sensor.battery_charge
           selector:
             entity:
-              domain:
-                - sensor
+              filter:
+                domain:
+                  - sensor
 
         off_peak_end_sensor:
           name: End of Off Peak Helper
@@ -377,8 +392,9 @@ blueprint:
           default: input_datetime.off_peak_energy_end
           selector:
             entity:
-              domain:
-                - input_datetime
+              filter:
+                domain:
+                  - input_datetime
 
 ###############################################################################
 # Trigger variables
@@ -639,13 +655,13 @@ variables:
   charge_control: "{{ states.switch[control].state }}"
   maximum_current: "{{ states.number[current].attributes.max }}"
   max_charging_amps: "{{ maximum_current | int(never_exceed_amps) }}"
-  current_charging_amps: "{{ states(charging_amps_id) | float(0) }}"
+  current_charging_amps: "{{ states(charging_amps_id) | float(0) | round(0, 'ceil') }}"
   site_power: "{{ states(power_id) | float(0) }}"
   solar_power: "{{ states(solar_id) | float(0) }}"
   battery_charging_power: "{{ [ states(battery_id) | float(0) * -1.0, 0.0 ] | max }}"
   battery_discharging_power: "{{ [ states(battery_id) | float(0), 0.0 ] | max }}"
-  voltage: "{{ states(voltage_id) | float(230) }}"
-  net_solar_power: "{{ (solar_power - battery_charging_power) | float(0) }}"
+  voltage: "{{ iif(float(states(voltage_id), 0) == 0, 230.0, float(states(voltage_id), 230)) }}"
+  net_solar_power: "{{ (solar_power - battery_charging_power - battery_discharging_power) | float(0) }}"
   battery_reserve: "{{ states(battery_reserve_id) | float(100) }}"
   battery_threshold: "{{ states(battery_threshold_id) | float(0) }}"
   battery_soc: "{{ states(battery_soc_id) | float(0) }}"
@@ -653,10 +669,13 @@ variables:
     {{ true if battery_soc > battery_threshold and now() <
     today_at(states(off_peak_end_id)) and states(charge_mode_select_id) ==
     'Smart' else false | bool }}
-  local_power: "{{ (battery_discharge_power - safety_buffer) if battery_boost else 0 + net_solar_power | float(0) }}"
+  battery_trim: "{{ true if battery_discharging_power | round(0, 'ceil') | int > 1 else false | bool }}"
+  local_power: "{{ (battery_discharge_power - safety_buffer) if battery_boost else (net_solar_power - battery_discharging_power) | float(0) }}"
   local_amps: "{{ (local_power / voltage) if battery_boost else 0 | float(0) }}"
-  battery_amps: "{{ 0 if battery_boost else (battery_discharging_power / voltage) | float(0) }}"
-  excess_amps: "{{ (( (site_power - local_power + battery_charging_power) / voltage ) * -1.0 | float(0)) - current_charging_amps - battery_amps }}"
+  battery_amps: "{{ 0 if battery_boost else (battery_discharging_power / voltage) | round(0, 'ceil') }}"
+  excess_power: "{{ (site_power - local_power + battery_charging_power - battery_discharging_power) | float(0) }}"
+  excess_power_amps: "{{ ( excess_power / voltage ) | float(0) | round(0, 'floor') }}"
+  excess_amps: "{{ (excess_power_amps * -1.0 ) | float(0) - current_charging_amps | round(0, 'floor') }}"
   battery_boost_deficit: >-
     {{ 0.0 - excess_amps if states(charge_mode_select_id) == 'Battery' or
     battery_boost else 0 | round(0, 'floor') | int }}
@@ -674,7 +693,7 @@ variables:
     {{ [spare_amps, min_start_amps if (spare_amps > min_start_amps and
     current_charging_amps < min_start_amps) else min_inc_amps ] | min | round(0,
     'floor') | int }}
-  working_charge_amps: "{{ (current_charging_amps + dampened_spare_amps) | int }}"
+  working_charge_amps: "{{ (current_charging_amps + dampened_spare_amps - ((2 * battery_amps if battery_trim else 0) | round(0, 'ceil')) ) | int }}"
   new_charge_amps: >-
     {{ working_charge_amps if working_charge_amps >= min_charging_amps else
     min_charging_amps }}
